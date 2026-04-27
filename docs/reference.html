@@ -160,7 +160,17 @@
 
   <main class="tutorial-main">
     <h2 class="tutorial-title"><span class="step-hash">&gt;_</span>SHELL REFERENCE</h2>
-    <p class="tutorial-subtitle">Every builtin, keyword, parameter-expansion form, ZshFlag, array shape, AOP primitive, parallel primitive, and anti-fork coreutils replacement that zshrs ships. Each entry shows what it does and a runnable example. <strong>Coverage gate:</strong> 227 construct-corpus tests in <code>tests/zsh_construct_corpus.rs</code> exercise every category below. Jump via the chapter index, or <kbd>Ctrl+F</kbd> for a specific name.</p>
+    <p class="tutorial-subtitle">Every builtin, keyword, parameter-expansion form, ZshFlag, array shape, AOP primitive, parallel primitive, and anti-fork coreutils replacement that zshrs ships. Each entry shows what it does and a runnable example. <strong>Coverage gate:</strong> 344 construct-corpus tests in <code>tests/zsh_construct_corpus.rs</code> exercise every category below; <strong>817 tests total</strong> across all suites pass on the new (default) pipeline. Jump via the chapter index, or <kbd>Ctrl+F</kbd> for a specific name.</p>
+
+    <section class="tutorial-section">
+      <h2>Pipeline Architecture</h2>
+      <p>Two execution pipelines exist; the new one is the default as of session 2026-04-27:</p>
+      <ul>
+        <li><strong>New (default):</strong> <code>ZshLexer</code> (port of <code>zsh/Src/lex.c</code>) → <code>ZshParser</code> (port of <code>zsh/Src/parse.c</code>) → <code>ZshCompiler</code> (<code>src/compile_zsh.rs</code>) → fusevm bytecode. Lex + parse are direct C-source ports; the bytecode compiler is the only original work. Faster, more faithful to zsh's grammar.</li>
+        <li><strong>Old (escape hatch):</strong> set <code>ZSHRS_OLD_PIPELINE=1</code> to route through the legacy hand-rolled <code>ShellLexer</code>/<code>ShellParser</code>/<code>ShellCompiler</code>. Slated for deletion once corpus parity is proven across all dogfood scenarios.</li>
+      </ul>
+      <p style="font-size: 12px; color: var(--text-muted);">A residual bridge inside <code>compile_word_str</code> still re-parses param-modifier forms (<code>${x:-default}</code>, <code>${x#prefix}</code>, <code>${x/pat/rep}</code>) through the legacy <code>ShellParser</code> via <code>untokenize_preserve_quotes</code> round-trip. Each iteration of the migration replaces one runtime-fallback call site with native ops; tracked as Phase 1 / G8 in <code>ROADMAP.md</code>.</p>
+    </section>
 
     <section class="tutorial-section">
       <h2>Coverage Gate</h2>
@@ -195,21 +205,34 @@
         <li>Eval with deferred expansion (single-quoted args), multi-command eval</li>
         <li>Bang (<code>!</code>) — literal in non-interactive (with surrounding chars), command negation when standalone</li>
         <li>Aliases — regular + with args</li>
-        <li>Subshells <code>(…)</code> with full state isolation (variables/arrays/assoc/positional restored)</li>
-        <li>Brace groups <code>{…}</code> (no isolation, command-scope only)</li>
-        <li>Trap EXIT</li>
+        <li>Subshells <code>(…)</code> with full state isolation (variables/arrays/assoc/positional/<strong>cwd</strong> restored)</li>
+        <li><code>(exit N)</code> in a subshell exits the subshell only, not the parent; status propagates through <code>SubshellEnd</code></li>
+        <li>Brace groups <code>{…}</code> (no isolation, command-scope only) — and <em>compound forms with trailing redirects</em>: <code>{ … } 2&gt;&amp;1</code>, <code>(…) &gt;file</code>, <code>if …; fi &gt;file</code> via <code>ZshCommand::Redirected</code></li>
+        <li>Anonymous functions <code>() { body } args…</code> — auto-call form executes once with the trailing words as <code>$1…$N</code></li>
+        <li>Trap EXIT (fires on script exit through both pipelines)</li>
         <li>Repeat N cmd</li>
+        <li>Case fall-through <code>;&amp;</code> (run next arm without re-testing) and test-next <code>;|</code> (re-test next arm's pattern)</li>
+        <li><code>|&amp;</code> pipe with stderr merge (<code>cmd1 |&amp; cmd2</code> ≡ <code>cmd1 2&gt;&amp;1 | cmd2</code>)</li>
+        <li>Heredoc variants: <code>&lt;&lt;EOF</code> (var-expand), <code>&lt;&lt;-EOF</code> (strip leading tabs), <code>&lt;&lt;'EOF'</code> / <code>&lt;&lt;"EOF"</code> (quoted-terminator → verbatim, no expansion)</li>
+        <li>Special parameters: <code>$?</code>, <code>$$</code>, <code>$@</code>, <code>$*</code>, <code>$#</code>, <code>$N</code>, <code>$!</code>, <code>$_</code>, <code>$-</code>, <code>$RANDOM</code>, <code>$SECONDS</code>, <code>$EPOCHSECONDS</code>, <code>$LINENO</code>, <code>$REPLY</code>, <code>PIPESTATUS</code> / <code>pipestatus</code></li>
+        <li><code>[[ -v var ]]</code> existence test (scalar/array/assoc/env)</li>
+        <li><code>${a[$i]}</code> variable subscript (<code>$i</code>, <code>${expr}</code>, <code>$((arith))</code> all resolve before subscript parsing)</li>
+        <li><code>${v: -3}</code> negative substring offset (space disambiguates from <code>${v:-default}</code>)</li>
+        <li><code>${var:=default}</code>, <code>${var:?msg}</code>, <code>${var:+alt}</code>, <code>${v/#prefix/repl}</code> / <code>${v/%suffix/repl}</code> (anchor variants of replace)</li>
+        <li>Arithmetic with <code>$NAME</code> / <code>${NAME}</code> / <code>$N</code> inside <code>((…))</code>, <code>$((…))</code>, <code>for ((…))</code> — pre-loaded via <code>BUILTIN_GET_VAR</code></li>
+        <li><code>set -e</code>, <code>getopts</code>, <code>read</code> into multiple vars / default <code>$REPLY</code></li>
+        <li><code>printf</code> format-string repetition (POSIX: re-applies format while args remain)</li>
       </ul>
       <p style="margin-top: 0.7rem; font-size: 12px; color: var(--text-muted);">
-      Out-of-scope (separate Phase work): zsh modules (zsh/curses, zsh/net/socket, zsh/zftp, zsh/zselect, zsh/sched), interactive ZLE widget firing on Tab + bindkey'd user widgets, async <code>compinit</code> fpath pre-warm, full setopt option matrix (~200 options × 2 toggles), some long-tail glob qualifiers (<code>L+N</code> size, <code>mh-N</code> mtime, <code>om[1,N]</code> "newest N"), and the dogfood gate (zpwr load + .zshrc as login shell for 14 days).</p>
+      Out-of-scope (separate Phase work): zsh modules (zsh/curses, zsh/net/socket, zsh/zftp, zsh/zselect, zsh/sched), interactive ZLE widget firing on Tab + bindkey'd user widgets, async <code>compinit</code> fpath pre-warm, full setopt option matrix (~200 options × 2 toggles), some long-tail glob qualifiers (<code>L+N</code> size, <code>mh-N</code> mtime, <code>om[1,N]</code> "newest N"), and the dogfood gate (zpwr load + .zshrc as login shell for 14 days). The <code>tests/ztst_runner.rs</code> wrapper has been removed from CI — it was a fake-pass per-block runner; replacement is the PTY harness designed in <code>docs/ZTST_PTY_HARNESS.md</code>, not yet built.</p>
     </section>
 
     <section class="tutorial-section">
       <h2>Chapters</h2>
       <ul class="chapter-index">
-        <li><a href="#ch-control-flow">Control Flow</a> <span class="chapter-count">12</span></li>
+        <li><a href="#ch-control-flow">Control Flow</a> <span class="chapter-count">14</span></li>
         <li><a href="#ch-arrays-hashes">Arrays &amp; Associative Arrays</a> <span class="chapter-count">14</span></li>
-        <li><a href="#ch-param-expansion">Parameter Expansion</a> <span class="chapter-count">17</span></li>
+        <li><a href="#ch-param-expansion">Parameter Expansion</a> <span class="chapter-count">21</span></li>
         <li><a href="#ch-zsh-flags">Zsh Parameter Flags</a> <span class="chapter-count">21</span></li>
         <li><a href="#ch-redirects-pipes">Redirection &amp; Pipelines</a> <span class="chapter-count">15</span></li>
         <li><a href="#ch-shell-builtins">POSIX / Zsh Builtins</a> <span class="chapter-count">52</span></li>
@@ -227,7 +250,7 @@
     <!-- ════════════════════════════════════════════════════════════════════ -->
     <section class="tutorial-section" id="ch-control-flow">
       <h2>Control Flow</h2>
-      <p class="chapter-meta">12 topics · compiled to fusevm bytecode with deferred jump patches; no tree-walker dispatch.</p>
+      <p class="chapter-meta">14 topics · compiled to fusevm bytecode with deferred jump patches; no tree-walker dispatch. Includes anonymous-fn auto-call and <code>case</code> fall-through (<code>;&amp;</code>) / test-next (<code>;|</code>).</p>
 
       <article class="doc-entry" id="doc-if">
         <h3><a class="doc-anchor" href="#doc-if">#</a> <code>if … then … fi</code></h3>
@@ -302,6 +325,23 @@ esac</code></pre>
     quit)   break ;;
   esac
 done</code></pre>
+      </article>
+
+      <article class="doc-entry" id="doc-anon-fn">
+        <h3><a class="doc-anchor" href="#doc-anon-fn">#</a> <code>() { body } args…</code></h3>
+        <p>Anonymous function. Defined and immediately invoked with the trailing words as <code>$1…$N</code>. Parser routes <code>Inoutpar</code> (the <code>()</code> token) to <code>parse_anon_funcdef</code>, which generates a unique <code>_zshrs_anon_N</code> name; <code>compile_funcdef</code> registers and calls when <code>auto_call_args</code> is set. <code>()</code> with no body falls back to an empty subshell (POSIX no-op).</p>
+        <pre><code>() { echo "hi $1, $2 args"; } world 1
+# → hi world, 1 args</code></pre>
+      </article>
+
+      <article class="doc-entry" id="doc-case-fall">
+        <h3><a class="doc-anchor" href="#doc-case-fall">#</a> <code>case;&amp;</code> fall-through, <code>;|</code> test-next</h3>
+        <p>Per-arm separators after a case body. <code>;;</code> exits (default), <code>;&amp;</code> falls through to the next arm <em>without</em> re-testing its pattern, <code>;|</code> falls through and <em>does</em> re-test. <code>compile_case</code> tracks a <code>pending_fall</code> patch site so <code>;&amp;</code> emits a forward jump that the next arm's body-start patches.</p>
+        <pre><code>case "$x" in
+  a) print A ;&amp;     # falls into b's body
+  b) print B ;;
+  *) print other ;;
+esac</code></pre>
       </article>
 
       <article class="doc-entry" id="doc-coproc">
@@ -471,7 +511,7 @@ echo "${m[host]}"    # localhost:5432</code></pre>
     <!-- ════════════════════════════════════════════════════════════════════ -->
     <section class="tutorial-section" id="ch-param-expansion">
       <h2>Parameter Expansion</h2>
-      <p class="chapter-meta">17 topics · 15 of 19 VarModifier variants lower to native fusevm ops via <code>Op::ExpandParam</code>; 4 remaining variants and stacked ZshFlags hit the runtime fallback.</p>
+      <p class="chapter-meta">21 topics · 15 of 19 VarModifier variants lower to native fusevm ops via <code>Op::ExpandParam</code>; <code>${var:-default}</code> + <code>${#var}</code> have been native-lowered in <code>compile_zsh.rs</code> (Phase 1 steps 1–2); 4 remaining variants + stacked ZshFlags + <code>$(cmd)</code>/<code>$((expr))</code>/concat <code>${a}${b}</code> still hit the runtime fallback or the <code>untokenize_preserve_quotes</code> bridge to the legacy <code>ShellParser</code>.</p>
 
       <article class="doc-entry" id="doc-pe-default">
         <h3><a class="doc-anchor" href="#doc-pe-default">#</a> <code>${var:-default}</code></h3>
@@ -582,12 +622,50 @@ mkdir -p "$tmpdir"</code></pre>
 
       <article class="doc-entry" id="doc-pe-special-positional">
         <h3><a class="doc-anchor" href="#doc-pe-special-positional">#</a> <code>$1 $2 … $@ $* $#</code></h3>
-        <p>Positional parameters. <code>$@</code> / <code>$*</code> expand to the full list (joined by IFS), <code>$#</code> is the count, numeric <code>$N</code> is the Nth positional.</p>
+        <p>Positional parameters. <code>$@</code> / <code>$*</code> expand to the full list (joined by IFS), <code>$#</code> is the count, numeric <code>$N</code> is the Nth positional. Native fast-path: <code>"$@"</code> and <code>${arr[@]}</code> reach <code>BUILTIN_GET_VAR</code> / <code>BUILTIN_ARRAY_ALL</code> as <code>Value::Array</code> and spread through <code>BUILTIN_ARRAY_FLATTEN</code>.</p>
         <pre><code>greet() {
   echo "got $# args"
   for arg in "$@"; do echo "- $arg"; done
 }
 greet alpha "two words" gamma</code></pre>
+      </article>
+
+      <article class="doc-entry" id="doc-pe-special-misc">
+        <h3><a class="doc-anchor" href="#doc-pe-special-misc">#</a> <code>$! $_ $-</code></h3>
+        <p>Auxiliary special params. <code>$!</code> = PID of the most recent backgrounded job. <code>$_</code> = last argument of the previous command (or empty at script start). <code>$-</code> = current shell flag set as a single string. All routed through <code>BUILTIN_GET_VAR</code>.</p>
+      </article>
+
+      <article class="doc-entry" id="doc-pe-random">
+        <h3><a class="doc-anchor" href="#doc-pe-random">#</a> <code>$RANDOM $SECONDS $EPOCHSECONDS $LINENO</code></h3>
+        <p>Dynamic special parameters resolved on each read in <code>get_variable</code>:</p>
+        <ul>
+          <li><code>$RANDOM</code> — 15-bit pseudorandom int. Mixes nanos+pid via Knuth's hash, masked to 15 bits. No seedable state today (independent draws).</li>
+          <li><code>$SECONDS</code> — seconds since shell start, derived from <code>__zshrs_start_secs</code> baseline.</li>
+          <li><code>$EPOCHSECONDS</code> — Unix time, <code>SystemTime::now()</code>.</li>
+          <li><code>$LINENO</code> — current line in the script (falls back to 1 today; full line tracking is Phase G work).</li>
+        </ul>
+        <pre><code>tmp="/tmp/build_$$_$RANDOM"
+echo "elapsed: $SECONDS s"
+echo "now: $EPOCHSECONDS"</code></pre>
+      </article>
+
+      <article class="doc-entry" id="doc-pe-pipestatus">
+        <h3><a class="doc-anchor" href="#doc-pe-pipestatus">#</a> <code>$PIPESTATUS</code> / <code>$pipestatus</code></h3>
+        <p>Per-stage exit codes of the most recent pipeline. <code>BUILTIN_RUN_PIPELINE</code> collects each stage's status and writes both <code>pipestatus</code> (zsh convention) and <code>PIPESTATUS</code> (bash convention). Useful for <code>set -e</code>-style scripts that need to differentiate which stage failed.</p>
+        <pre><code>seq 100 | grep '^5' | wc -l
+echo "${pipestatus[@]}"   # 0 0 0
+false | true
+echo "${pipestatus[1]}"   # 1   (zsh: 1-indexed)</code></pre>
+      </article>
+
+      <article class="doc-entry" id="doc-pe-var-exists">
+        <h3><a class="doc-anchor" href="#doc-pe-var-exists">#</a> <code>[[ -v var ]]</code> — existence test</h3>
+        <p><code>BUILTIN_VAR_EXISTS</code> (id 306) checks every binding table — scalar <code>variables</code>, <code>arrays</code>, <code>assoc_arrays</code>, plus the process env — and returns true if <em>any</em> matches. Useful for "set but empty" vs "unset" disambiguation that <code>-z</code> conflates.</p>
+        <pre><code>x=""
+[[ -v x ]] &amp;&amp; echo "set"        # set (even though empty)
+[[ -z $x ]] &amp;&amp; echo "empty"      # empty
+unset x
+[[ -v x ]] || echo "unset"        # unset</code></pre>
       </article>
 
       <article class="doc-entry" id="doc-pe-arith-sub">
@@ -808,11 +886,26 @@ make 2&gt;&amp;1 | tee build.log</code></pre>
       </article>
 
       <article class="doc-entry" id="doc-redir-heredoc">
-        <h3><a class="doc-anchor" href="#doc-redir-heredoc">#</a> <code>cmd &lt;&lt;EOF</code> — heredoc</h3>
-        <p>Multi-line stdin literal. Variables expand inside (use <code>&lt;&lt;'EOF'</code> to suppress). Content is materialized via tempfile + open.</p>
+        <h3><a class="doc-anchor" href="#doc-redir-heredoc">#</a> <code>cmd &lt;&lt;EOF</code> — heredoc (with variants)</h3>
+        <p>Multi-line stdin literal. Three flavors:</p>
+        <ul style="margin-top: 0.4rem;">
+          <li><code>&lt;&lt;EOF</code> — variables, command sub, arithmetic all expand inside the body. Body trailing newline trimmed before <code>HereString</code> emit so stdin is byte-identical to source.</li>
+          <li><code>&lt;&lt;-EOF</code> — leading tabs stripped from each body line <em>and</em> from the closing-terminator-line check. Lets you indent the heredoc body inside a function body.</li>
+          <li><code>&lt;&lt;'EOF'</code> / <code>&lt;&lt;"EOF"</code> — quoted terminator → body is verbatim, <strong>no</strong> expansion. Detected by SNULL/DNULL markers in the lexer's terminator string; <code>HereDocInfo.quoted</code> drives compile-side behavior.</li>
+        </ul>
+        <p style="margin-top: 0.4rem;">Body capture happens in a parser post-pass (<code>fill_heredoc_bodies</code>) — the lexer collects bodies into <code>self.heredocs[]</code> at <code>process_heredocs</code> (called on Newlin/Endinput); the parser records a <code>heredoc_idx</code> per redir during <code>parse_redirection</code>; the post-pass walks the AST resolving indices into <code>ZshRedir.heredoc</code>.</p>
         <pre><code>cat &lt;&lt;EOF
 hello $USER
 host: $(hostname)
+EOF
+
+cat &lt;&lt;-EOF
+	indented
+	body
+	EOF
+
+cat &lt;&lt;'EOF'
+$USER stays literal
 EOF</code></pre>
       </article>
 
