@@ -163,6 +163,48 @@
     <p class="tutorial-subtitle">Every builtin, keyword, parameter-expansion form, ZshFlag, array shape, AOP primitive, parallel primitive, and anti-fork coreutils replacement that zshrs ships. Each entry shows what it does and a runnable example. <strong>Coverage gate:</strong> 227 construct-corpus tests in <code>tests/zsh_construct_corpus.rs</code> exercise every category below. Jump via the chapter index, or <kbd>Ctrl+F</kbd> for a specific name.</p>
 
     <section class="tutorial-section">
+      <h2>Coverage Gate</h2>
+      <p>Each construct in this reference is pinned by at least one assertion in
+      <code>tests/zsh_construct_corpus.rs</code>. The corpus runs the real
+      <code>zshrs -f -c &lt;script&gt;</code> binary and asserts exact stdout +
+      exit status. Categories covered:</p>
+      <ul>
+        <li>Simple commands, multi-word arguments, assignments (chained, empty, quoted, single-quoted)</li>
+        <li>List operators: <code>;</code>, <code>&amp;&amp;</code>, <code>||</code>, <code>&amp;</code>, short-circuit chains</li>
+        <li>Control flow: <code>if</code>/<code>elif</code>/<code>else</code>, <code>while</code>, <code>until</code>, <code>for in</code>, <code>for ((;;))</code>, <code>case</code> (literal/glob/alternation), <code>select</code>, <code>coproc</code></li>
+        <li><code>break</code> / <code>continue</code> / <code>return</code> with status</li>
+        <li>Functions: <code>name() {}</code>, <code>function</code> keyword, <code>local</code> scope, <code>$1…$#</code> + <code>"$@"</code> splice</li>
+        <li>Pipelines: 2/3-stage, function-in-first-stage, negation</li>
+        <li>Redirects: <code>&gt;</code>, <code>&gt;&gt;</code>, <code>&lt;</code>, <code>&lt;&lt;EOF</code>, <code>&lt;&lt;&lt;str</code>, <code>2&gt;&amp;1</code>, block redir, <code>&lt;&amp;fd</code> with var-expanded fd, close-fd</li>
+        <li>Quoting: single, double, <code>$'…'</code> ANSI-C, backtick, escaped <code>\$</code> in dq</li>
+        <li>Parameter expansion: every modifier from zshexpn(1) — default, assign, error, alternate, length, substring, strip prefix/suffix (short/long, with glob), replace first/all, upper/lower postfix</li>
+        <li>ZshFlags: L, U, j:s:, s:s:, f, o, O, P, @, k, v, #, q (level 1-4), q+, q-, q*, q!, g, n, i, t, %, e, p, A, ~, plus stacking</li>
+        <li>Special parameters: <code>$?</code>, <code>$$</code>, <code>$@</code>, <code>$*</code>, <code>$#</code>, <code>$N</code>, <code>$!</code>, <code>$_</code>, <code>$-</code></li>
+        <li>Command substitution: <code>$(…)</code>, backticks, nested, in array literal (with word-split)</li>
+        <li>Arithmetic: <code>$((…))</code>, <code>((…))</code>, <code>let</code> — addition/precedence/paren/div/mod/pow/bitwise/shift/inc/dec/compare/logical/ternary, with var sync to <code>executor.variables</code></li>
+        <li>Tilde, brace ranges (numeric/letter/zero-pad), brace alternation (nested + prefix/suffix), brace in for-loop</li>
+        <li>Glob: <code>*</code>, <code>?</code>, <code>[…]</code>, qualifiers (<code>(.)</code>, <code>(/)</code>, <code>(@)</code>, <code>(N)</code>, <code>(x/r/w)</code>, sort modifiers <code>o</code>/<code>O</code>/<code>oL</code>/<code>OL</code>/<code>om</code>/<code>Om</code>)</li>
+        <li>Process substitution: <code>&lt;(cmd)</code>, <code>&gt;(cmd)</code></li>
+        <li>Heredoc + herestring</li>
+        <li>Indexed arrays: literal, append <code>+=()</code>, index 1-based + negative, splice <code>${arr[@]}</code>, length, iteration, empty, quoted-element preservation</li>
+        <li>Associative arrays: <code>typeset -A</code>, <code>m[k]=v</code>, <code>m[k]+=tail</code>, lookup, keys, values, missing-key empty</li>
+        <li><code>[[ … ]]</code>: <code>==</code>/<code>!=</code>/<code>&lt;</code>/<code>&gt;</code>, glob, <code>-z</code>/<code>-n</code>, numeric <code>-eq</code>/<code>-lt</code>/<code>-le</code>/<code>-gt</code>/<code>-ge</code>, file tests <code>-e</code>/<code>-f</code>/<code>-d</code>/<code>-r</code>, logical <code>&amp;&amp;</code>/<code>||</code>/<code>!</code>, regex <code>=~</code> with anchors + capture groups</li>
+        <li>POSIX builtins: <code>cd</code>, <code>pwd</code>, <code>echo</code>, <code>print</code>, <code>printf</code>, <code>read</code> (single/multi-var/array), <code>eval</code>, <code>exec</code>, <code>set</code>, <code>shift</code>, <code>unset</code>, <code>export</code>, <code>alias</code>/<code>unalias</code>, <code>type</code>, <code>true</code>/<code>false</code>/<code>:</code>, <code>test</code>/<code>[</code></li>
+        <li>Coreutils builtins (anti-fork): <code>seq</code>, <code>basename</code>, <code>dirname</code>, <code>tr</code> (with range expansion), <code>cat</code>, <code>head</code>/<code>tail</code>, <code>wc</code>, <code>sort</code>, <code>uniq</code>, <code>find</code>, <code>cut</code>, <code>rev</code>, <code>tee</code>, <code>sleep</code>, <code>mktemp</code>, <code>whoami</code>, <code>id</code>, <code>hostname</code>, <code>uname</code>, <code>date</code>, <code>touch</code>, <code>realpath</code></li>
+        <li>Background <code>&amp;</code>, <code>async</code>/<code>await</code>, coproc round-trip via <code>/dev/fd/N</code></li>
+        <li>Eval with deferred expansion (single-quoted args), multi-command eval</li>
+        <li>Bang (<code>!</code>) — literal in non-interactive (with surrounding chars), command negation when standalone</li>
+        <li>Aliases — regular + with args</li>
+        <li>Subshells <code>(…)</code> with full state isolation (variables/arrays/assoc/positional restored)</li>
+        <li>Brace groups <code>{…}</code> (no isolation, command-scope only)</li>
+        <li>Trap EXIT</li>
+        <li>Repeat N cmd</li>
+      </ul>
+      <p style="margin-top: 0.7rem; font-size: 12px; color: var(--text-muted);">
+      Out-of-scope (separate Phase work): zsh modules (zsh/curses, zsh/net/socket, zsh/zftp, zsh/zselect, zsh/sched), interactive ZLE widget firing on Tab + bindkey'd user widgets, async <code>compinit</code> fpath pre-warm, full setopt option matrix (~200 options × 2 toggles), some long-tail glob qualifiers (<code>L+N</code> size, <code>mh-N</code> mtime, <code>om[1,N]</code> "newest N"), and the dogfood gate (zpwr load + .zshrc as login shell for 14 days).</p>
+    </section>
+
+    <section class="tutorial-section">
       <h2>Chapters</h2>
       <ul class="chapter-index">
         <li><a href="#ch-control-flow">Control Flow</a> <span class="chapter-count">12</span></li>
