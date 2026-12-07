@@ -882,16 +882,8 @@ impl<'a> ZshLexer<'a> {
                     || terminator.contains('\u{9f}')
                     || terminator.starts_with('\'')
                     || terminator.starts_with('"');
-                let term = terminator
-                    .chars()
-                    .filter(|c| {
-                        *c != '\''
-                            && *c != '"'
-                            && *c != '\u{9d}'
-                            && *c != '\u{9e}'
-                            && *c != '\u{9f}'
-                    })
-                    .collect::<String>();
+                // Compare the quote-removed literal to the raw input line.
+                let term = untokenize(terminator);
                 self.heredocs.push(HereDoc {
                     terminator: term,
                     strip_tabs,
@@ -3537,6 +3529,34 @@ mod tests {
 
         lexer.zshlex();
         assert_eq!(lexer.tok, LexTok::String);
+    }
+
+    #[test]
+    fn test_heredoc_delimiter() {
+        for (redirect, delimiter, quoted, strip_tabs) in [
+            ("<<EOF", "EOF", false, false),
+            ("<<END-BODY", "END-BODY", false, false),
+            (r"<<\END-BODY", "END-BODY", true, false),
+            ("<<-END-BODY", "END-BODY", false, true),
+            (r#"<<'END"BODY'"#, r#"END"BODY"#, true, false),
+        ] {
+            let indent = if strip_tabs { "\t" } else { "" };
+            let source = format!("cat {redirect}\n{indent}body\n{indent}{delimiter}\necho after\n");
+            let mut lexer = ZshLexer::new(&source);
+            for _ in 0..4 {
+                lexer.zshlex();
+            }
+
+            assert_eq!(lexer.tok, LexTok::Seper, "{redirect}");
+            let doc = &lexer.heredocs[0];
+            assert_eq!(doc.terminator, delimiter, "{redirect}");
+            assert_eq!(doc.content, "body\n", "{redirect}");
+            assert_eq!(doc.quoted, quoted, "{redirect}");
+            assert_eq!(doc.strip_tabs, strip_tabs, "{redirect}");
+
+            lexer.zshlex();
+            assert_eq!(lexer.tokstr.as_deref(), Some("echo"), "{redirect}");
+        }
     }
 
     #[test]
