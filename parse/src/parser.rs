@@ -1600,20 +1600,6 @@ impl<'a> ZshParser<'a> {
         const MAX_ITERATIONS: usize = 10_000;
         let mut iterations = 0;
 
-        // Parse leading assignments
-        while self.lexer.tok == LexTok::Envstring || self.lexer.tok == LexTok::Envarray {
-            iterations += 1;
-            if iterations > MAX_ITERATIONS {
-                self.error("parse_simple: exceeded max iterations in assignments");
-                return None;
-            }
-            if let Some(assign) = self.parse_assign() {
-                assigns.push(assign);
-            }
-            self.lexer.zshlex();
-        }
-
-        // Parse words and redirections
         loop {
             iterations += 1;
             if iterations > MAX_ITERATIONS {
@@ -1621,6 +1607,17 @@ impl<'a> ZshParser<'a> {
                 return None;
             }
             match self.lexer.tok {
+                // Redirections may appear between command prefixes.
+                LexTok::Nocorrect if words.is_empty() => {
+                    self.lexer.nocorrect = 1;
+                    self.lexer.zshlex();
+                }
+                LexTok::Envstring | LexTok::Envarray if words.is_empty() => {
+                    if let Some(assign) = self.parse_assign() {
+                        assigns.push(assign);
+                    }
+                    self.lexer.zshlex();
+                }
                 LexTok::String | LexTok::Typeset => {
                     let s = self.lexer.tokstr.clone();
                     if let Some(s) = s {
@@ -2665,8 +2662,8 @@ impl<'a> ZshParser<'a> {
 
         // Body opener: real Inbrace OR a String("{") (the lexer emits
         // the latter after a String NAME — see comment above).
-        let body_opener_is_string_brace = self.lexer.tok == LexTok::String
-            && self.lexer.tokstr.as_deref() == Some("{");
+        let body_opener_is_string_brace =
+            self.lexer.tok == LexTok::String && self.lexer.tokstr.as_deref() == Some("{");
         if self.lexer.tok == LexTok::Inbrace || body_opener_is_string_brace {
             // Capture body_start BEFORE the lexer advances past the
             // first body token. After the previous zshlex consumed
@@ -3135,6 +3132,40 @@ mod tests {
                 assert_eq!(s.words, vec!["echo", "hello", "world"]);
             }
             _ => panic!("expected simple command"),
+        }
+    }
+
+    #[test]
+    fn test_nocorrect_keeps_the_command_and_assignments() {
+        for (input, assignments, redirections) in [
+            ("nocorrect git status", 0, 0),
+            ("MODE=test nocorrect git status", 1, 0),
+            ("nocorrect MODE=test git status", 1, 0),
+            ("nocorrect >/dev/null MODE=test git status", 1, 1),
+            ("MODE=test >/dev/null nocorrect git status", 1, 1),
+        ] {
+            let prog = parse(input).unwrap();
+            assert_eq!(prog.lists.len(), 1, "{input}");
+            let ZshCommand::Simple(simple) = &prog.lists[0].sublist.pipe.cmd else {
+                panic!("expected a simple command for {input}");
+            };
+            assert_eq!(simple.words, ["git", "status"], "{input}");
+            assert_eq!(simple.assigns.len(), assignments, "{input}");
+            assert_eq!(simple.redirs.len(), redirections, "{input}");
+        }
+
+        let prog = parse("printf %s nocorrect; nocorrect git status; echo done").unwrap();
+        let expected: [&[&str]; 3] = [
+            &["printf", "%s", "nocorrect"],
+            &["git", "status"],
+            &["echo", "done"],
+        ];
+        assert_eq!(prog.lists.len(), expected.len());
+        for (list, words) in prog.lists.iter().zip(expected) {
+            let ZshCommand::Simple(simple) = &list.sublist.pipe.cmd else {
+                panic!("expected a simple command for {words:?}");
+            };
+            assert_eq!(simple.words, words);
         }
     }
 
