@@ -3154,12 +3154,19 @@ mod tests {
             assert_eq!(simple.redirs.len(), redirections, "{input}");
         }
 
-        let prog = parse("printf '%s' nocorrect; nocorrect git status; echo done").unwrap();
-        assert_eq!(prog.lists.len(), 3);
-        let ZshCommand::Simple(first) = &prog.lists[0].sublist.pipe.cmd else {
-            panic!("expected a simple command");
-        };
-        assert_eq!(first.words.last().map(String::as_str), Some("nocorrect"));
+        let prog = parse("printf %s nocorrect; nocorrect git status; echo done").unwrap();
+        let expected: [&[&str]; 3] = [
+            &["printf", "%s", "nocorrect"],
+            &["git", "status"],
+            &["echo", "done"],
+        ];
+        assert_eq!(prog.lists.len(), expected.len());
+        for (list, words) in prog.lists.iter().zip(expected) {
+            let ZshCommand::Simple(simple) = &list.sublist.pipe.cmd else {
+                panic!("expected a simple command for {words:?}");
+            };
+            assert_eq!(simple.words, words);
+        }
     }
 
     #[test]
