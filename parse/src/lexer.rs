@@ -882,16 +882,8 @@ impl<'a> ZshLexer<'a> {
                     || terminator.contains('\u{9f}')
                     || terminator.starts_with('\'')
                     || terminator.starts_with('"');
-                let term = terminator
-                    .chars()
-                    .filter(|c| {
-                        *c != '\''
-                            && *c != '"'
-                            && *c != '\u{9d}'
-                            && *c != '\u{9e}'
-                            && *c != '\u{9f}'
-                    })
-                    .collect::<String>();
+                // Compare the quote-removed literal to the raw input line.
+                let term = untokenize(terminator);
                 self.heredocs.push(HereDoc {
                     terminator: term,
                     strip_tabs,
@@ -998,7 +990,6 @@ impl<'a> ZshLexer<'a> {
         if self.tok != LexTok::Dinpar {
             self.infor = if self.tok == LexTok::For { 2 } else { 0 };
         }
-
 
         // Handle redirection / for-loop context. Mirrors lex.c:359-368
         // ctxtlex `oldpos` save/restore. The saved value lives in
@@ -3540,6 +3531,34 @@ mod tests {
     }
 
     #[test]
+    fn test_heredoc_delimiter() {
+        for (redirect, delimiter, quoted, strip_tabs) in [
+            ("<<EOF", "EOF", false, false),
+            ("<<END-BODY", "END-BODY", false, false),
+            (r"<<\END-BODY", "END-BODY", true, false),
+            ("<<-END-BODY", "END-BODY", false, true),
+            (r#"<<'END"BODY'"#, r#"END"BODY"#, true, false),
+        ] {
+            let indent = if strip_tabs { "\t" } else { "" };
+            let source = format!("cat {redirect}\n{indent}body\n{indent}{delimiter}\necho after\n");
+            let mut lexer = ZshLexer::new(&source);
+            for _ in 0..4 {
+                lexer.zshlex();
+            }
+
+            assert_eq!(lexer.tok, LexTok::Seper, "{redirect}");
+            let doc = &lexer.heredocs[0];
+            assert_eq!(doc.terminator, delimiter, "{redirect}");
+            assert_eq!(doc.content, "body\n", "{redirect}");
+            assert_eq!(doc.quoted, quoted, "{redirect}");
+            assert_eq!(doc.strip_tabs, strip_tabs, "{redirect}");
+
+            lexer.zshlex();
+            assert_eq!(lexer.tokstr.as_deref(), Some("echo"), "{redirect}");
+        }
+    }
+
+    #[test]
     fn test_single_quotes() {
         let mut lexer = ZshLexer::new("echo 'hello world'");
         lexer.zshlex();
@@ -3553,42 +3572,26 @@ mod tests {
 
     #[test]
     fn test_function_tokens() {
-        let mut lexer = ZshLexer::new("function foo { }");
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Func,
-            "expected Func, got {:?}",
-            lexer.tok
-        );
+        // After the name, only an adjacent `}` makes `{` an Inbrace token.
+        for (input, opener) in [
+            ("function foo { }", LexTok::String),
+            ("function foo {}", LexTok::Inbrace),
+        ] {
+            let mut lexer = ZshLexer::new(input);
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::Func, "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::String,
-            "expected String for 'foo', got {:?}",
-            lexer.tok
-        );
-        assert_eq!(lexer.tokstr, Some("foo".to_string()));
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::String, "{input}");
+            assert_eq!(lexer.tokstr.as_deref(), Some("foo"), "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Inbrace,
-            "expected Inbrace, got {:?} tokstr={:?}",
-            lexer.tok,
-            lexer.tokstr
-        );
+            lexer.zshlex();
+            assert_eq!(lexer.tok, opener, "{input}");
+            assert_eq!(lexer.tokstr.as_deref(), Some("{"), "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Outbrace,
-            "expected Outbrace, got {:?} tokstr={:?} incmdpos={}",
-            lexer.tok,
-            lexer.tokstr,
-            lexer.incmdpos
-        );
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::Outbrace, "{input}");
+        }
     }
 
     #[test]
