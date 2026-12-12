@@ -1713,17 +1713,15 @@ impl<'a> ZshParser<'a> {
                 tokstr[pos + char_tokens::EQUALS.len_utf8()..].to_string(),
                 append,
             )
-        } else if let Some(pos) = tokstr.find('=') {
+        } else {
             // Fallback to literal '=' for compatibility
-            let name_part = &tokstr[..pos];
+            let (name_part, literal_value) = tokstr.split_once('=')?;
             let (name, append) = if let Some(stripped) = name_part.strip_suffix('+') {
                 (stripped, true)
             } else {
                 (name_part, false)
             };
-            (name.to_string(), tokstr[pos + 1..].to_string(), append)
-        } else {
-            return None;
+            (name.to_string(), literal_value.to_string(), append)
         };
 
         let value = if self.lexer.tok == LexTok::Envarray {
@@ -3228,16 +3226,14 @@ mod tests {
 
     #[test]
     fn test_function() {
-        // First test just parsing "function foo" to see what happens
-        let prog = parse("function foo { }").unwrap();
-        match &prog.lists[0].sublist.pipe.cmd {
-            ZshCommand::FuncDef(f) => {
-                assert_eq!(f.names, vec!["foo"]);
-            }
-            _ => panic!(
-                "expected function, got {:?}",
-                prog.lists[0].sublist.pipe.cmd
-            ),
+        for input in ["function foo { }", "function foo {}"] {
+            let program = parse(input).unwrap();
+            assert_eq!(program.lists.len(), 1, "{input}");
+            let ZshCommand::FuncDef(function) = &program.lists[0].sublist.pipe.cmd else {
+                panic!("expected a function definition for {input}");
+            };
+            assert_eq!(function.names, ["foo"], "{input}");
+            assert!(function.body.lists.is_empty(), "{input}");
         }
     }
 
