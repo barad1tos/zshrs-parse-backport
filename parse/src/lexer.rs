@@ -991,7 +991,6 @@ impl<'a> ZshLexer<'a> {
             self.infor = if self.tok == LexTok::For { 2 } else { 0 };
         }
 
-
         // Handle redirection / for-loop context. Mirrors lex.c:359-368
         // ctxtlex `oldpos` save/restore. The saved value lives in
         // `self.oldpos` (struct field) so it survives across zshlex
@@ -3573,42 +3572,26 @@ mod tests {
 
     #[test]
     fn test_function_tokens() {
-        let mut lexer = ZshLexer::new("function foo { }");
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Func,
-            "expected Func, got {:?}",
-            lexer.tok
-        );
+        // After the name, only an adjacent `}` makes `{` an Inbrace token.
+        for (input, opener) in [
+            ("function foo { }", LexTok::String),
+            ("function foo {}", LexTok::Inbrace),
+        ] {
+            let mut lexer = ZshLexer::new(input);
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::Func, "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::String,
-            "expected String for 'foo', got {:?}",
-            lexer.tok
-        );
-        assert_eq!(lexer.tokstr, Some("foo".to_string()));
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::String, "{input}");
+            assert_eq!(lexer.tokstr.as_deref(), Some("foo"), "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Inbrace,
-            "expected Inbrace, got {:?} tokstr={:?}",
-            lexer.tok,
-            lexer.tokstr
-        );
+            lexer.zshlex();
+            assert_eq!(lexer.tok, opener, "{input}");
+            assert_eq!(lexer.tokstr.as_deref(), Some("{"), "{input}");
 
-        lexer.zshlex();
-        assert_eq!(
-            lexer.tok,
-            LexTok::Outbrace,
-            "expected Outbrace, got {:?} tokstr={:?} incmdpos={}",
-            lexer.tok,
-            lexer.tokstr,
-            lexer.incmdpos
-        );
+            lexer.zshlex();
+            assert_eq!(lexer.tok, LexTok::Outbrace, "{input}");
+        }
     }
 
     #[test]
